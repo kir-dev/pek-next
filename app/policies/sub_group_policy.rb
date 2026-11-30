@@ -23,7 +23,19 @@ class SubGroupPolicy < ApplicationPolicy
 
   alias leave? join?
 
+  def manage_members?
+    leader_of_the_group? || leader_assistant_of_the_group? ||
+      (member_of_the_group? && admin_of_the_sub_group?)
+  end
+
+  alias add_member? manage_members?
+  alias remove_member? manage_members?
+
   private
+
+  def admin_of_the_sub_group?
+    sub_group.sub_group_memberships.exists?(membership: membership, admin: true)
+  end
 
   def member_of_the_group?
     membership.present? && membership.active?

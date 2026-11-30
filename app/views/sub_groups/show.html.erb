@@ -17,6 +17,16 @@
   <% end %>
   <br/>
   <%= link_to 'Vissza', group_sub_groups_path(current_group), class: 'uk-button uk-margin-top' %>
+  <% if @policy.add_member? && @available_memberships.any? %>
+    <%= form_with url: add_member_group_sub_group_path(current_group, @sub_group),
+                  local: true, html: { class: 'uk-form uk-margin-top' } do |form| %>
+      <%= form.label :membership_id, 'Tag hozzáadása', class: 'uk-form-label' %>
+      <%= form.select :membership_id,
+                      @available_memberships.map { |membership| [membership.user.decorate.compact_name, membership.id] },
+                      { prompt: 'Válassz tagot' }, required: true, class: 'uk-select' %>
+      <%= form.submit 'Hozzáadás', class: 'uk-button uk-button-success' %>
+    <% end %>
+  <% end %>
   <table class="uk-table uk-table-striped uk-table-condensed">
     <thead>
     <th></th>
@@ -46,6 +56,13 @@
                             params: { sub_group_membership_id: sub_group_membership.id, admin: true },
                             class: 'uk-button uk-button-success', form_class: 'uk-display-inline-block' %>
             <% end %>
+          <% end %>
+          <% if @policy.remove_member? %>
+            <%= button_to 'Eltávolítás', remove_member_group_sub_group_path(current_group, @sub_group),
+                          method: :delete,
+                          params: { sub_group_membership_id: sub_group_membership.id },
+                          data: { confirm: 'Biztosan eltávolítod a tagot a munkacsoportból?' },
+                          class: 'uk-button uk-button-danger', form_class: 'uk-display-inline-block' %>
           <% end %>
         </td>
       </tr>
