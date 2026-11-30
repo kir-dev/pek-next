@@ -24,10 +24,7 @@ RSpec.describe "/sub_groups", type: :request do
     { name: 'SubGroup', group_id: group.id + 1 }
   }
 
-  let(:group) {
-    Group.find(Group::SSSL_ID).update!(id: 1000)
-    create(:group, id: Group::SSSL_ID)
-  }
+  let(:group) { create(:group, id: Group::SZITA_ID) }
 
   let(:user) { group.leader.user }
 
@@ -114,6 +111,376 @@ RSpec.describe "/sub_groups", type: :request do
       sub_group = SubGroup.create! valid_attributes
       delete group_sub_group_url(group, sub_group)
       expect(response).to redirect_to(group_sub_groups_url)
+    end
+  end
+
+  describe 'POST /join' do
+    it 'joins the subgroup' do
+      sub_group = create(:sub_group, group: group)
+
+      expect {
+        post join_group_sub_group_path(group, sub_group)
+      }.to change(SubGroupMembership, :count).by(1)
+
+      expect(response).to redirect_to(group_sub_groups_path(group))
+    end
+  end
+
+  describe 'DELETE /leave' do
+    it 'leaves the subgroup' do
+      sub_group = create(:sub_group, group: group)
+      SubGroupMembership.create!(sub_group: sub_group, membership: group.leader)
+
+      expect {
+        delete leave_group_sub_group_path(group, sub_group)
+      }.to change(SubGroupMembership, :count).by(-1)
+
+      expect(response).to redirect_to(group_sub_groups_path(group))
+    end
+  end
+
+  describe 'POST /set_admin' do
+    it 'updates the subgroup membership' do
+      sub_group_membership = create(:sub_group_membership, sub_group: create(:sub_group, group: group))
+
+      post set_admin_group_sub_group_path(group, sub_group_membership.sub_group, format: :js),
+           params: { sub_group_membership_id: sub_group_membership.id, admin: true }
+
+      expect(response).to have_http_status(:ok)
+      expect(sub_group_membership.reload).to be_admin
+    end
+
+    it 'rejects a membership belonging to another subgroup' do
+      sub_group = create(:sub_group, group: group)
+      other_membership = create(:sub_group_membership, sub_group: create(:sub_group, group: group))
+
+      expect {
+        post set_admin_group_sub_group_path(group, sub_group, format: :js),
+             params: { sub_group_membership_id: other_membership.id, admin: true }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(other_membership.reload).not_to be_admin
+    end
+  end
+
+  describe 'subgroup member management' do
+    let(:sub_group) { create(:sub_group, group: group) }
+    let(:membership) { create(:membership, group: group) }
+    let(:sub_group_membership) do
+      SubGroupMembership.create!(sub_group: sub_group, membership: membership)
+    end
+
+    shared_examples 'a subgroup member manager' do
+      it 'adds an active group member without granting admin rights' do
+        membership
+
+        expect {
+          post add_member_group_sub_group_path(group, sub_group),
+               params: { membership_id: membership.id, admin: true }
+        }.to change(SubGroupMembership, :count).by(1)
+
+        expect(sub_group.sub_group_memberships.find_by!(membership: membership)).not_to be_admin
+        expect(response).to redirect_to(group_sub_group_path(group, sub_group))
+      end
+
+      it 'does not duplicate or change an existing admin membership' do
+        sub_group_membership.update!(admin: true)
+
+        expect {
+          post add_member_group_sub_group_path(group, sub_group),
+               params: { membership_id: membership.id }
+        }.not_to change(SubGroupMembership, :count)
+
+        expect(sub_group_membership.reload).to be_admin
+        expect(response).to redirect_to(group_sub_group_path(group, sub_group))
+      end
+
+      it 'removes only the subgroup membership, preserving the group and other subgroups' do
+        sub_group_membership
+        other_membership = SubGroupMembership.create!(
+          sub_group: create(:sub_group, group: group), membership: membership
+        )
+
+        expect {
+          delete remove_member_group_sub_group_path(group, sub_group),
+                 params: { sub_group_membership_id: sub_group_membership.id }
+        }.to change(SubGroupMembership, :count).by(-1)
+
+        expect(SubGroupMembership.exists?(sub_group_membership.id)).to be(false)
+        expect(SubGroupMembership.exists?(other_membership.id)).to be(true)
+        expect(Membership.exists?(membership.id)).to be(true)
+        expect(response).to redirect_to(group_sub_group_path(group, sub_group))
+      end
+
+      it 'shows add and remove controls' do
+        sub_group_membership
+        create(:membership, group: group)
+
+        get group_sub_group_path(group, sub_group)
+
+        expect(response).to have_http_status(:ok)
+        assert_select "form[action='#{add_member_group_sub_group_path(group, sub_group)}']"
+        assert_select "form[action='#{remove_member_group_sub_group_path(group, sub_group)}']"
+      end
+    end
+
+    context 'when the user is the group leader' do
+      include_examples 'a subgroup member manager'
+    end
+
+    context 'when the user is a leader assistant' do
+      let(:user) { group.memberships.find(&:leader_assistant?).user }
+
+      include_examples 'a subgroup member manager'
+    end
+
+    context 'when the user is an admin of the subgroup' do
+      let(:user) { create(:sub_group_membership, sub_group: sub_group, admin: true).membership.user }
+
+      include_examples 'a subgroup member manager'
+
+      it 'cannot grant admin rights' do
+        sub_group_membership
+
+        post set_admin_group_sub_group_path(group, sub_group, format: :js),
+             params: { sub_group_membership_id: sub_group_membership.id, admin: true }
+
+        expect(response).to have_http_status(:forbidden)
+        expect(sub_group_membership.reload).not_to be_admin
+      end
+
+      it 'rejects removal of a member from another subgroup using its membership ID' do
+        other_membership = create(:sub_group_membership, sub_group: create(:sub_group, group: group))
+
+        expect {
+          delete remove_member_group_sub_group_path(group, sub_group),
+                 params: { sub_group_membership_id: other_membership.id }
+        }.to raise_error(ActiveRecord::RecordNotFound)
+
+        expect(SubGroupMembership.exists?(other_membership.id)).to be(true)
+      end
+    end
+
+    shared_examples 'a forbidden subgroup member manager' do
+      it 'forbids adding members' do
+        membership
+
+        expect {
+          post add_member_group_sub_group_path(group, sub_group),
+               params: { membership_id: membership.id }
+        }.not_to change(SubGroupMembership, :count)
+
+        expect(response).to have_http_status(:forbidden)
+      end
+
+      it 'forbids removing members' do
+        sub_group_membership
+
+        expect {
+          delete remove_member_group_sub_group_path(group, sub_group),
+                 params: { sub_group_membership_id: sub_group_membership.id }
+        }.not_to change(SubGroupMembership, :count)
+
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+
+    context 'when the user is a regular group member' do
+      let(:user) { create(:membership, group: group).user }
+
+      include_examples 'a forbidden subgroup member manager'
+    end
+
+    context 'when the user is an admin of another subgroup' do
+      let(:other_sub_group) { create(:sub_group, group: group) }
+      let(:user) { create(:sub_group_membership, sub_group: other_sub_group, admin: true).membership.user }
+
+      include_examples 'a forbidden subgroup member manager'
+
+      it 'hides member management controls for the other subgroup' do
+        sub_group_membership
+
+        get group_sub_group_path(group, sub_group)
+
+        expect(response).to have_http_status(:ok)
+        assert_select "form[action='#{add_member_group_sub_group_path(group, sub_group)}']", count: 0
+        assert_select "form[action='#{remove_member_group_sub_group_path(group, sub_group)}']", count: 0
+      end
+    end
+
+    context 'when the user is not a group member' do
+      let(:user) { create(:user) }
+
+      include_examples 'a forbidden subgroup member manager'
+    end
+
+    context 'when the group is not enabled' do
+      let(:group) { create(:group) }
+
+      include_examples 'a forbidden subgroup member manager'
+    end
+
+    [:inactive, :archived, :newbie].each do |trait|
+      it "rejects adding a group member who is #{trait}" do
+        membership = create(:membership, trait, group: group)
+
+        expect {
+          post add_member_group_sub_group_path(group, sub_group),
+               params: { membership_id: membership.id }
+        }.to raise_error(ActiveRecord::RecordNotFound)
+
+        expect(sub_group.memberships).not_to include(membership)
+      end
+    end
+
+    it 'rejects adding a member from another group' do
+      membership = create(:membership, group: Group.sssl)
+
+      expect {
+        post add_member_group_sub_group_path(group, sub_group),
+             params: { membership_id: membership.id }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(sub_group.memberships).not_to include(membership)
+    end
+
+    it 'rejects removing a membership from another subgroup' do
+      other_membership = create(:sub_group_membership, sub_group: create(:sub_group, group: group))
+
+      expect {
+        delete remove_member_group_sub_group_path(group, sub_group),
+               params: { sub_group_membership_id: other_membership.id }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(SubGroupMembership.exists?(other_membership.id)).to be(true)
+    end
+
+    it 'only lists active group members who are not already in the subgroup' do
+      sub_group_membership
+      available = create(:membership, group: group)
+      excluded = [
+        membership,
+        create(:membership, :inactive, group: group),
+        create(:membership, :archived, group: group),
+        create(:membership, :newbie, group: group),
+        create(:membership, group: Group.sssl)
+      ]
+
+      get group_sub_group_path(group, sub_group)
+
+      expect(response).to have_http_status(:ok)
+      assert_select "select[name='membership_id']" do
+        assert_select "option[value='#{available.id}']", text: available.user.decorate.compact_name
+        excluded.each do |excluded_membership|
+          assert_select "option[value='#{excluded_membership.id}']", count: 0
+        end
+      end
+    end
+  end
+
+  context 'when the group is SSSL' do
+    let(:group) { Group.sssl }
+
+    it 'still allows access to subgroups' do
+      get group_sub_groups_path(group)
+
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
+  context 'when the group is not enabled' do
+    let(:group) { create(:group) }
+
+    it 'forbids access without creating an evaluation' do
+      expect {
+        get group_sub_groups_path(group)
+      }.not_to change(Evaluation, :count)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it 'forbids creating a subgroup' do
+      expect {
+        post group_sub_groups_path(group), params: { sub_group: { name: 'Not allowed' } }
+      }.not_to change(SubGroup, :count)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  context 'when the user is not a group member' do
+    let(:user) { create(:user) }
+
+    it 'forbids access without creating an evaluation' do
+      expect {
+        get group_sub_groups_path(group)
+      }.not_to change(Evaluation, :count)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  context 'when the user is a regular group member' do
+    let(:user) { create(:membership, group: group).user }
+
+    it 'allows viewing subgroups' do
+      get group_sub_groups_path(group)
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it 'forbids creating a subgroup' do
+      expect {
+        post group_sub_groups_path(group), params: { sub_group: { name: 'Not allowed' } }
+      }.not_to change(SubGroup, :count)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  context 'when the subgroup belongs to another enabled group' do
+    let(:sub_group) { create(:sub_group, group: Group.sssl) }
+
+    it 'rejects viewing it under the wrong group' do
+      expect {
+        get group_sub_group_path(group, sub_group)
+      }.to raise_error(ActiveRecord::RecordNotFound)
+    end
+
+    it 'rejects editing it under the wrong group' do
+      expect {
+        get edit_group_sub_group_path(group, sub_group)
+      }.to raise_error(ActiveRecord::RecordNotFound)
+    end
+
+    it 'rejects updating it under the wrong group without changing its name' do
+      expect {
+        patch group_sub_group_path(group, sub_group), params: { sub_group: { name: 'Wrong group' } }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(sub_group.reload.name).to eq('Sub Group')
+    end
+
+    it 'rejects adding members under the wrong group' do
+      membership = create(:membership, group: group)
+
+      expect {
+        post add_member_group_sub_group_path(group, sub_group),
+             params: { membership_id: membership.id }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(sub_group.memberships).not_to include(membership)
+    end
+
+    it 'rejects removing members under the wrong group' do
+      sub_group_membership = create(:sub_group_membership, sub_group: sub_group)
+
+      expect {
+        delete remove_member_group_sub_group_path(group, sub_group),
+               params: { sub_group_membership_id: sub_group_membership.id }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      expect(SubGroupMembership.exists?(sub_group_membership.id)).to be(true)
     end
   end
 end

@@ -1,11 +1,12 @@
 class SubGroupsController < ApplicationController
-  before_action :set_sub_group, only: [:show, :edit, :update, :destroy, :join, :leave]
-  before_action :require_sssl
-  before_action :create_evaluation_if_not_present, only: [:index]
+  before_action :authorize_sub_groups
+  before_action :set_sub_group, only: [:show, :edit, :update, :destroy, :join, :leave, :set_admin,
+                                     :add_member, :remove_member]
   # GET /sub_groups
   def index
     @sub_group = SubGroup.new(group: current_group)
     authorize @sub_group
+    create_evaluation_if_not_present
     @policy = policy(@sub_group)
     @sub_groups = SubGroup.where(group: current_group)
     @sub_group_memberships = SubGroupMembership.where(membership: current_membership)
@@ -17,6 +18,12 @@ class SubGroupsController < ApplicationController
     authorize @sub_group
     @policy = policy(@sub_group)
     @sub_group_memberships = @sub_group.sub_group_memberships.includes(membership: :user)
+    if @policy.add_member?
+      @available_memberships = current_group.memberships.active
+                                            .where.not(id: @sub_group.memberships.select(:id))
+                                            .includes(:user)
+                                            .sort { |m1, m2| hu_compare(m1.user.full_name, m2.user.full_name) }
+    end
     @sub_group_principle_policy = SubGroupPrinciplePolicy.new(current_user, @sub_group)
     @sub_group_evaluation_policy = SubGroupEvaluationPolicy.new(current_user, @sub_group)
   end
@@ -85,17 +92,32 @@ class SubGroupsController < ApplicationController
   end
 
   def set_admin
-    @sub_group_membership = SubGroupMembership.find(params[:sub_group_membership_id])
-    authorize @sub_group_membership.sub_group
+    authorize @sub_group
+    @sub_group_membership = @sub_group.sub_group_memberships.find(params[:sub_group_membership_id])
 
     @sub_group_membership.update!(admin: params[:admin])
+  end
+
+  def add_member
+    authorize @sub_group
+    membership = current_group.memberships.active.find(params[:membership_id])
+    @sub_group.sub_group_memberships.find_or_create_by!(membership: membership)
+
+    redirect_to group_sub_group_path(current_group, @sub_group)
+  end
+
+  def remove_member
+    authorize @sub_group
+    @sub_group.sub_group_memberships.find(params[:sub_group_membership_id]).destroy!
+
+    redirect_to group_sub_group_path(current_group, @sub_group)
   end
 
   private
 
   # Use callbacks to share common setup or constraints between actions.
   def set_sub_group
-    @sub_group = SubGroup.find(params[:id])
+    @sub_group = current_group.sub_groups.find(params[:id])
   end
 
   # Only allow a trusted parameter "white list" through.

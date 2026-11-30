@@ -45,6 +45,8 @@ Rails.application.routes.draw do
       post :join, on: :member
       delete :leave, on: :member
       post :set_admin, on: :member
+      post :add_member, on: :member
+      delete :remove_member, on: :member
       resources :sub_group_principles, as: :principles ,only: [:index, :update, :create, :destroy]
       resources :sub_group_evaluations, as: :evaluation do
         get :table
